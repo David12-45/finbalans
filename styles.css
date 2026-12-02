@@ -279,7 +279,54 @@ p { margin: 0; }
   box-shadow: 0 10px 30px rgba(185, 28, 28, 0.25);
 }
 
+.hero-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 .hero-label { font-size: 0.85rem; opacity: 0.85; }
+
+.payday-pill {
+  min-height: 30px;
+  padding: 4px 10px;
+  border: 0;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.18);
+  color: inherit;
+  font-size: 0.78rem;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.payday-pill:active { background: rgba(255, 255, 255, 0.28); }
+
+.account-card {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  text-align: left;
+  padding: 14px 16px;
+}
+
+.account-card:active { background: var(--surface-2); }
+
+.account-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.account-label { font-size: 0.8rem; color: var(--ink-3); font-weight: 600; }
+.account-val { font-size: 1.35rem; font-weight: 800; letter-spacing: -0.02em; line-height: 1.2; }
+.account-sub { font-size: 0.78rem; color: var(--ink-2); }
+.account-sub.neg { color: var(--neg); font-weight: 600; }
+.account-edit { color: var(--ink-3); font-size: 1rem; padding: 4px; }
 
 .hero-value {
   margin-top: 4px;

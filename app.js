@@ -54,6 +54,25 @@
     if (mk > cm) return daysInMonth(mk);
     return daysInMonth(mk) - new Date().getDate() + 1;
   };
+  const daysUntilPayday = (payday) => {
+    const d = Math.round(Number(payday));
+    if (!Number.isFinite(d) || d < 1 || d > 31) return null;
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = now.getMonth();
+    const today = new Date(y, m, now.getDate());
+    const dimCur = new Date(y, m + 1, 0).getDate();
+    let target = new Date(y, m, Math.min(d, dimCur));
+    if (target < today) {
+      const dimNext = new Date(y, m + 2, 0).getDate();
+      target = new Date(y, m + 1, Math.min(d, dimNext));
+    }
+    return Math.round((target - today) / 86400000);
+  };
+  const isoFromTs = (ts) => {
+    const d = new Date(ts);
+    return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+  };
   const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
   const monthLabel = (mk) => {
     const [y, m] = mk.split('-').map(Number);
@@ -97,6 +116,8 @@
     version: 2,
     currency: 'KZT',
     onboarded: false,
+    payday: null,
+    account: { balance: null, updatedAt: null },
     templates: { housing: [], subs: [] },
     debts: [],
     months: {},
@@ -125,7 +146,12 @@
       if (!raw) return blankState();
       const s = JSON.parse(raw);
       if (!s || s.version !== 2) return blankState();
-      return { ...blankState(), ...s, templates: { housing: [], subs: [], ...(s.templates || {}) } };
+      return {
+        ...blankState(),
+        ...s,
+        account: { balance: null, updatedAt: null, ...(s.account || {}) },
+        templates: { housing: [], subs: [], ...(s.templates || {}) },
+      };
     } catch {
       return blankState();
     }
@@ -137,6 +163,13 @@
     } catch {
       toast('Не удалось сохранить: память браузера переполнена');
     }
+  }
+
+  function adjustAccount(delta, monthKey = curMonth()) {
+    if (state.account?.balance === null || state.account?.balance === undefined) return;
+    if (!Number.isFinite(delta) || delta === 0 || monthKey !== curMonth()) return;
+    state.account.balance = Math.round((Number(state.account.balance) + delta) * 100) / 100;
+    state.account.updatedAt = Date.now();
   }
 
   function instancesFromTemplates() {
@@ -353,9 +386,44 @@
       .sort(txSort)
       .slice(0, 5);
 
+    const dPay = daysUntilPayday(state.payday);
+    let paydayBadge = '+ День ЗП';
+    if (state.payday) {
+      if (viewMonth === cm && dPay !== null) {
+        if (dPay === 0) paydayBadge = '🎉 ЗП сегодня';
+        else if (dPay === 1) paydayBadge = `ЗП завтра (${state.payday}-го)`;
+        else paydayBadge = `ЗП ${state.payday}-го · через ${dPay} дн.`;
+      } else {
+        paydayBadge = `ЗП ${state.payday}-го`;
+      }
+    }
+
+    const hasBalance = state.account?.balance !== null && state.account?.balance !== undefined;
+    const bal = hasBalance ? Number(state.account.balance) : 0;
+    const unpaidObl = Math.max(0, c.housing - c.housingPaid) + c.debtsDue;
+    let accountSub = 'Карта и наличные · обновляется при тратах';
+    let accountSubCls = '';
+    if (hasBalance) {
+      if (viewMonth === cm && unpaidObl > 0) {
+        if (bal < unpaidObl) {
+          accountSub = `Не хватает ${money(unpaidObl - bal)} на обязательные`;
+          accountSubCls = 'neg';
+        } else {
+          accountSub = `После обязательных: ${money(bal - unpaidObl)}`;
+        }
+      } else if (viewMonth === cm && dPay && dPay > 0 && bal > 0) {
+        accountSub = `≈ ${money(bal / dPay)} в день до зарплаты`;
+      } else if (state.account.updatedAt) {
+        accountSub = `Сверено: ${fmtDay(isoFromTs(state.account.updatedAt)).toLowerCase()}`;
+      }
+    }
+
     el.innerHTML = `
       <section class="hero ${c.free < 0 ? 'is-negative' : ''}">
-        <p class="hero-label">Свободно до конца месяца</p>
+        <div class="hero-top">
+          <p class="hero-label">Свободно до конца месяца</p>
+          <button type="button" class="payday-pill" data-action="edit-income">${esc(paydayBadge)}</button>
+        </div>
         <p class="hero-value num">${money(c.free)}</p>
         <p class="hero-sub">${esc(sub)}</p>
         <div class="hero-chips">
@@ -367,6 +435,16 @@
           </div>
         </div>
       </section>
+
+      <button type="button" class="card account-card" data-action="edit-account">
+        <span class="env-icon" style="--c:var(--accent)" aria-hidden="true">🏦</span>
+        <span class="account-main">
+          <span class="account-label">На счёте сейчас</span>
+          <strong class="account-val num ${hasBalance && bal < 0 ? 'neg' : ''}">${hasBalance ? money(bal) : 'Указать сумму'}</strong>
+          <small class="account-sub ${accountSubCls}">${esc(accountSub)}</small>
+        </span>
+        <span class="account-edit" aria-hidden="true">✎</span>
+      </button>
 
       ${c.income === 0 ? `<button type="button" class="btn btn-primary btn-block" data-action="edit-income">Указать зарплату</button>` : ''}
 
@@ -972,12 +1050,57 @@
       title: `Доход · ${monthNameShort(viewMonth)}`,
       fields: [
         { name: 'salary', type: 'money', label: 'Зарплата на руки', value: m.salary, required: true, big: true, autofocus: true, error: 'Введите сумму цифрами, например 350000.' },
+        { name: 'payday', type: 'int', label: 'День зарплаты (1–31)', value: state.payday, min: 1, max: 31, placeholder: '10', hint: 'Покажем обратный отсчёт до следующей зарплаты', error: 'Укажите число от 1 до 31.' },
         { name: 'extra', type: 'money', label: 'Дополнительно: премия, подработка', value: m.extra, error: 'Введите сумму цифрами или оставьте пустым.', hint: 'Только для этого месяца' },
       ],
       onSubmit: (v) => {
         m.salary = v.salary;
         m.extra = v.extra;
+        state.payday = v.payday;
         commit('Доход сохранён');
+      },
+    });
+  }
+
+  function formAccount() {
+    const m = getMonth(curMonth());
+    const hasBalance = state.account?.balance !== null && state.account?.balance !== undefined;
+    const salary = num(m?.salary);
+    const actions = [];
+    if (salary > 0) {
+      actions.push({
+        label: `+ Зачислить зарплату (${money(salary)})`,
+        onClick: () => {
+          snapshot();
+          const cur = hasBalance ? Number(state.account.balance) : 0;
+          state.account = { balance: Math.round((cur + salary) * 100) / 100, updatedAt: Date.now() };
+          closeSheet();
+          commit(`Зачислено +${money(salary)} на счёт`, { undoable: true });
+        },
+      });
+    }
+    if (hasBalance) {
+      actions.push({
+        label: 'Сбросить остаток',
+        danger: true,
+        onClick: () => {
+          snapshot();
+          state.account = { balance: null, updatedAt: null };
+          closeSheet();
+          commit('Остаток на счёте сброшен', { undoable: true });
+        },
+      });
+    }
+    openForm({
+      title: 'Сколько на счёте сейчас',
+      intro: 'Укажите актуальную сумму на карте и наличными. Новые траты и оплаченные платежи за текущий месяц будут вычитаться автоматически.',
+      fields: [
+        { name: 'balance', type: 'money', label: 'На счёте сейчас', value: hasBalance ? Math.max(0, Number(state.account.balance)) : '', required: true, big: true, autofocus: true, error: 'Введите сумму цифрами, например 185000.' },
+      ],
+      actions,
+      onSubmit: (v) => {
+        state.account = { balance: v.balance, updatedAt: Date.now() };
+        commit(`На счёте: ${money(v.balance)}`);
       },
     });
   }
@@ -1042,6 +1165,7 @@
             danger: true,
             onClick: () => {
               snapshot();
+              adjustAccount(num(existing.amount), existing.date.slice(0, 7));
               state.tx = state.tx.filter((t) => t.id !== existing.id);
               closeSheet();
               commit('Трата удалена', { undoable: true });
@@ -1051,8 +1175,11 @@
       onSubmit: (v) => {
         lastEnv = v.env;
         if (existing) {
+          adjustAccount(num(existing.amount), existing.date.slice(0, 7));
+          adjustAccount(-v.amount, v.date.slice(0, 7));
           Object.assign(existing, { amount: v.amount, env: v.env, title: v.title, date: v.date });
         } else {
+          adjustAccount(-v.amount, v.date.slice(0, 7));
           state.tx.push({ id: uid(), kind: 'exp', amount: v.amount, env: v.env, title: v.title, date: v.date, createdAt: Date.now() });
         }
         const other = v.date.slice(0, 7) !== viewMonth;
@@ -1077,6 +1204,7 @@
             danger: true,
             onClick: () => {
               snapshot();
+              if (item.paid) adjustAccount(num(item.amount), viewMonth);
               removeRecurring('housing', viewMonth, item.id);
               closeSheet();
               commit('Статья удалена', { undoable: true });
@@ -1084,6 +1212,9 @@
           }]
         : [],
       onSubmit: (v) => {
+        const oldPaid = item?.paid ? num(item.amount) : 0;
+        const newPaid = v.paid ? v.amount : 0;
+        adjustAccount(oldPaid - newPaid, viewMonth);
         upsertRecurring('housing', viewMonth, item?.id, { name: v.name, amount: v.amount, dueDay: v.dueDay, paid: v.paid });
         commit(item ? 'Статья изменена' : 'Статья добавлена');
       },
@@ -1175,6 +1306,7 @@
       ],
       submit: 'Засчитать платёж',
       onSubmit: (v) => {
+        adjustAccount(-v.amount, v.date.slice(0, 7));
         state.tx.push({ id: uid(), kind: 'debt', debtId: d.id, title: d.name, amount: v.amount, date: v.date, createdAt: Date.now() });
         const left = debtInfo(d, v.date.slice(0, 7)).remAfter;
         commit(left === 0 ? `🎉 «${d.name}» погашен!` : `Платёж ${money(v.amount)} засчитан`);
@@ -1195,12 +1327,15 @@
         danger: true,
         onClick: () => {
           snapshot();
+          adjustAccount(num(t.amount), t.date.slice(0, 7));
           state.tx = state.tx.filter((x) => x.id !== t.id);
           closeSheet();
           commit('Платёж отменён', { undoable: true });
         },
       }],
       onSubmit: (v) => {
+        adjustAccount(num(t.amount), t.date.slice(0, 7));
+        adjustAccount(-v.amount, v.date.slice(0, 7));
         Object.assign(t, { amount: v.amount, date: v.date });
         commit('Платёж изменён');
       },
@@ -1216,6 +1351,8 @@
       intro: 'Пять цифр — и приложение покажет, сколько у вас остаётся свободных денег. Всё можно изменить позже. Данные хранятся только на этом телефоне.',
       fields: [
         { name: 'salary', type: 'money', label: 'Зарплата на руки в месяц', required: true, big: true, error: 'Введите сумму цифрами, например 350000.' },
+        { name: 'payday', type: 'int', label: 'День зарплаты', half: true, min: 1, max: 31, placeholder: '10', error: 'От 1 до 31.' },
+        { name: 'balance', type: 'money', label: '🏦 На счёте сейчас', half: true, error: 'Введите сумму цифрами.' },
         { name: 'rent', type: 'money', label: '🏠 Аренда или ипотека', half: true, error: 'Введите сумму цифрами.' },
         { name: 'utilities', type: 'money', label: 'Коммуналка', half: true, error: 'Введите сумму цифрами.' },
         { name: 'lunch', type: 'money', label: '🍽️ Обед в день', half: true, error: 'Введите сумму цифрами.' },
@@ -1237,6 +1374,8 @@
       onSubmit: (v) => {
         completed = true;
         state.currency = v.currency;
+        state.payday = v.payday;
+        if (v.balance > 0) state.account = { balance: v.balance, updatedAt: Date.now() };
         if (v.rent) state.templates.housing.push({ id: uid(), name: 'Аренда / ипотека', amount: v.rent, dueDay: 5 });
         if (v.utilities) state.templates.housing.push({ id: uid(), name: 'Коммунальные услуги', amount: v.utilities, dueDay: 15 });
         delete state.months[curMonth()]; // re-create from the new templates
@@ -1263,6 +1402,8 @@
     const today = todayISO();
     const s = blankState();
     s.onboarded = true;
+    s.payday = 10;
+    s.account = { balance: 215000, updatedAt: Date.now() };
     s.templates.housing = [
       { id: uid(), name: 'Аренда квартиры', amount: 155000, dueDay: 5 },
       { id: uid(), name: 'Коммунальные услуги', amount: 22000, dueDay: 15 },
@@ -1562,6 +1703,7 @@
     const m = getMonth(viewMonth, false);
     switch (a.dataset.action) {
       case 'edit-income': return formIncome();
+      case 'edit-account': return formAccount();
       case 'edit-limits': return formLimits();
       case 'add-tx': return formExpense(null, a.dataset.env || null);
       case 'edit-tx': return formExpense(state.tx.find((t) => t.id === id));
@@ -1574,9 +1716,10 @@
       case 'pay-debt': return formDebtPay(id);
       case 'mark-paid': {
         const h = m?.housing.find((x) => x.id === id);
-        if (h) {
+        if (h && !h.paid) {
           snapshot();
           h.paid = true;
+          adjustAccount(-num(h.amount), viewMonth);
           commit(`«${h.name}» оплачено`, { undoable: true });
         }
         return;
@@ -1595,7 +1738,9 @@
     if (el.dataset.action === 'toggle-housing') {
       const h = m.housing.find((x) => x.id === el.dataset.id);
       if (h) {
+        const wasPaid = Boolean(h.paid);
         h.paid = el.checked;
+        if (wasPaid !== h.paid) adjustAccount(h.paid ? -num(h.amount) : num(h.amount), viewMonth);
         commit();
       }
     } else if (el.dataset.action === 'toggle-sub') {
